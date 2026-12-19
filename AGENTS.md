@@ -1,14 +1,20 @@
----
-description: Coder templates project overview
-alwaysApply: true
----
+# Agent instructions
 
-# Coder Templates
+Terraform-based Coder workspace templates for DataKnife.
+
+Follow org defaults: https://github.com/DataKnifeAI/.github/blob/main/AGENTS.md
+Shared skills: https://github.com/DataKnifeAI/agent-skills
+
+Do not add vendor-only instruction files (`CLAUDE.md`, `.cursorrules`, Copilot
+copies, Cursor `.mdc`).
+
+## This repository
+
+### Coder Templates
 
 Terraform-based Coder workspace templates for DataKnife.
 
 - **Templates**: `templates/kubernetes/`, `templates/dkai-dev/`, `templates/dkai-arch/`, `templates/dkai-agent/`, `templates/dkai-hermes/`
-- **DKAI naming**: Coder **display name** = `DKAI <Template>` (e.g. DKAI DevPod, DKAI Arch, DKAI Agent, DKAI Hermes); **internal ID** = `dkai-<template>` (`dkai-dev`, `dkai-arch`, `dkai-agent`, `dkai-hermes`). Template icons: DevPod `k8s.svg`, Arch `cursor.svg`, Agent/Hermes `k8s.svg` (distinct roles in the UI).
 - **Validation**: `make test` (init, validate, fmt-check)
 - **Docs**: `docs/build-parameters.md` — Coder parameter reference
 - **CI**: GitHub Actions + GitLab mirror; add new templates to `TEMPLATES` in Makefile and CI matrix
@@ -22,3 +28,32 @@ Terraform-based Coder workspace templates for DataKnife.
   - **Verify after deploy**: **`coder show <workspace>`** (agent healthy / startup), **`coder logs <workspace>`** (errors at end of startup), **`./scripts/coder-workspace-debug.sh <name>`** for a bundled grep. **`coder provisioner jobs list -l 10`** if a push sits silent (import still running).
   - **Terraform heredoc in `startup_script`**: use **`$${bash_var}`** when the rendered script must contain **`${bash_var}`** for the shell. A bare **`$$VAR`** can end up as literal **`$$`** in the running script (PID expansion). **`make test`** and `scripts/check-dkai-startup-shell.sh` catch some issues; runtime-only bugs need a push and **`coder logs`**.
   - **Git “dubious ownership”** on NFS (e.g. dirs owned by `nobody` while you run as `root`): the dkai-agent template sets **`git config --system --add safe.directory '*'`** after installing Git so **`git status`** works from any UID in the workspace; narrow in a fork if your security model requires it.
+
+### Coder Templates - Terraform Conventions
+
+## Project Context
+
+- Custom Coder workspace templates for DataKnife
+- **DKAI templates**: display name `DKAI <Template>` (e.g. DKAI DevPod, DKAI Arch, DKAI Agent, DKAI Hermes); internal ID / directory `dkai-<template>` (`dkai-dev`, `dkai-arch`, `dkai-agent`, `dkai-hermes`).
+- Validate with `make test` before committing
+
+## Coder Provider
+
+- Reference: [Coder Terraform Provider](https://registry.terraform.io/providers/coder/coder/latest/docs)
+
+## Build Parameters
+
+- Use `data "coder_parameter"` for user-configurable options
+- See `docs/build-parameters.md` and [Coder Build Parameters](https://coder.com/docs/admin/templates/extending-templates/parameters)
+- For disk/volume params: use `mutable = true` with `monotonic = "increasing"` when size can only grow
+
+## Registry Modules
+
+- Browse more at [Coder Registry](https://registry.coder.com)
+
+- **Glass** layout: rewritten UI; standard **VS Code–compatible extensions** (including **Coder**) may not work.
+
+## Formatting
+
+- Run `make fmt` or `terraform fmt -recursive` before commit
+- CI runs `terraform fmt -check -recursive -diff`
