@@ -1,72 +1,89 @@
 ---
 display_name: DKAI Hermes
-description: Hermes Agent controller on Kubernetes — remote Enodios vLLM at vllm.dataknife.net
+description: Hermes Agent controller on Kubernetes — remote Billet vLLM, LiteRT/custom OpenAI, or cloud (Nous / Grok)
 icon: /icon/k8s.svg
 maintainer_github: coder
 verified: false
-tags: [kubernetes, container, archlinux, hermes, enodios, vllm, remote-llm]
+tags: [kubernetes, container, archlinux, hermes, billet, vllm, remote-llm]
 ---
 
 # DKAI Hermes
 
-**Hermes Agent controller** on Kubernetes, wired to **remote [Enodios](https://github.com/DataKnifeAI/enodios) vLLM** at **`https://vllm.dataknife.net/v1`**.
-
-**Enodios does not run in this workspace.** Enodios is the remote inference stack (vLLM on GPU / DataKnife-hosted). This pod installs **Hermes only** and connects outbound over HTTPS. No `enodios install`, no local vLLM, no GPU required in the workspace.
+**Hermes Agent controller** on Kubernetes. The agent always runs in this pod. Tokens come from a **remote** backend you pick at create time.
 
 ```
 You ──► Hermes Agent (this Coder workspace — tools, files, terminal)
               │
-              │  OpenAI-compatible API
+              │  OpenAI-compatible API  (or Nous / Grok after hermes setup)
               ▼
-         Remote Enodios vLLM (vllm.dataknife.net — outside workspace)
+         Remote Billet vLLM  |  LiteRT / custom /v1  |  cloud provider
 ```
 
 ## What runs where
 
 | Component | Location | In workspace? |
 |-----------|----------|---------------|
-| **Enodios / vLLM** | GPU host or `vllm.dataknife.net` | **No** |
+| **Billet / vLLM** | GPU host or `vllm.dataknife.net` | **No** |
+| **LiteRT-LM / other OpenAI server** | GPU host you point `vllm_base_url` at | **No** |
+| **Cloud (Nous / Grok)** | Provider API after `hermes setup` | **No** |
 | **Hermes Agent** | Coder workspace pod | **Yes** |
 | **Your code** | Optional git clone under `/home/coder/<repo>/` | **Yes** |
+
+No GPU is required in the workspace.
+
+## Inference parameter (`hermes_inference`)
+
+| Value | What startup does |
+|-------|-------------------|
+| **`vllm`** (default) | Rewrite `~/.hermes/config.yaml` as `custom:billet` → `vllm_base_url` (default `https://vllm.dataknife.net/v1`) |
+| **`custom`** | Same rewrite as `custom:remote` — use for LiteRT-LM (`http://<gpu-host>:18437/v1`) or any OpenAI-compat `/v1` |
+| **`cloud`** | Do **not** pin a remote URL. Replace a template-written config with a stub (so switching off vLLM/custom does not leave a stale remote). Keep a config `hermes setup` wrote. Run `hermes setup` (Nous Portal, xAI Grok, Custom) |
 
 ## What you get
 
 - **`hermes` CLI** — agent with tools; config on tool PVC at `~/.hermes`.
-- **Dev toolchains** — same **pacman** language stack as **DKAI Arch** (Node.js, pnpm, Python, uv, Go, Rust, Java/Maven/Gradle, Ruby, PHP, .NET, gcc). See [docs/build-parameters.md](../../docs/build-parameters.md#preinstalled-dev-toolchains).
-- **Remote vLLM parameters** — Hermes `custom_providers` block (Enodios layout) rewritten each start:
-  - **`vllm_base_url`** — default `https://vllm.dataknife.net/v1`
-  - **`vllm_model`** — default `hermes3:8b`
-  - **`vllm_api_key`** — optional, for authenticated endpoints
-- **`hermes_worker_git_url`** — optional project repo (default `agent-workspace`); not Enodios itself.
+- **Dev toolchains** — same **pacman** language stack as **DKAI Arch**. See [docs/build-parameters.md](../../docs/build-parameters.md#preinstalled-dev-toolchains).
+- **`vllm_base_url` / `vllm_model` / `vllm_api_key`** — used for `vllm` and `custom`; ignored for `cloud`.
+- **`hermes_worker_git_url`** — optional project repo (default `agent-workspace`).
 - **`start-hermes-chat`** — `hermes chat` from cloned repo or `/home/coder`.
-- **Startup probe** — `GET <base-url>/models` reachability check.
+- **Startup probe** — `GET <base-url>/models` unless inference is `cloud`.
 
 ## Quick start
 
-1. Ensure remote Enodios vLLM is up at `vllm.dataknife.net` (or your `vllm_base_url`).
-2. Create workspace; confirm startup shows **vLLM reachability: ok**.
-3. Chat:
+**Billet vLLM (default)**
 
-   ```bash
-   start-hermes-chat
-   ```
+1. Ensure remote Billet vLLM is up at `vllm.dataknife.net` (or your `vllm_base_url`).
+2. Create workspace; confirm startup shows **OpenAI reachability: ok**.
+3. Chat: `start-hermes-chat`
+
+**Remote LiteRT / custom**
+
+1. Set `hermes_inference=custom`, `vllm_base_url` to the OpenAI `/v1` URL, `vllm_model` to the served id.
+2. Create workspace; confirm the probe lists that model.
+
+**Cloud Hermes (Nous / Grok)**
+
+1. Set `hermes_inference=cloud`.
+2. SSH in and run `hermes setup` (or `hermes setup --portal`).
+3. Later starts keep that config.
 
 ## Parameters
 
 | Parameter | Default | Notes |
 |-----------|---------|-------|
-| `vllm_base_url` | `https://vllm.dataknife.net/v1` | Remote Enodios endpoint (reachable from pods) |
+| `hermes_inference` | `vllm` | `vllm` / `custom` / `cloud` |
+| `vllm_base_url` | `https://vllm.dataknife.net/v1` | Remote OpenAI endpoint; ignored for cloud |
 | `vllm_model` | `hermes3:8b` | Must match remote `/v1/models` |
-| `vllm_api_key` | (empty) | If remote vLLM requires auth |
-| `hermes_worker_git_url` | `agent-workspace` repo | Your project code — not Enodios |
+| `vllm_api_key` | (empty) | If the remote endpoint requires auth |
+| `hermes_worker_git_url` | `agent-workspace` repo | Your project code |
 
-## Operating Enodios (remote)
+## Operating Billet (remote)
 
-Enodios is managed on the inference side. See **[Enodios docs](https://dataknifeai.github.io/enodios/)** for GPU host setup (`enodios install`, `enodios start --lan`, etc.). Controllers (this template) only need Hermes pointed at the remote URL.
+Billet is the inference stock on the GPU host. See **[Billet](https://github.com/DataKnifeAI/billet)** (`billet start --lan`, `billet configure --url`). This template only needs Hermes pointed at the remote URL.
 
 ## Relationship to DKAI Agent
 
-Same Kubernetes layout and CLI tooling (`gh`, `glab`, `kubectl`, `rancher`). Replaces Cursor Cloud Agent with **Hermes → remote Enodios vLLM**.
+Same Kubernetes layout and CLI tooling (`gh`, `glab`, `kubectl`, `rancher`). Replaces Cursor Cloud Agent with **Hermes → remote inference**.
 
 Git / `gh` / `glab` shared paths: **[DKAI Agent README](../dkai-agent/README.md#git-gh--glab-and-home)**.
 
@@ -79,5 +96,5 @@ coder ssh <workspace> -- sh -c 'curl -fsS "https://vllm.dataknife.net/v1/models"
 
 ## Related
 
-- [Enodios](https://github.com/DataKnifeAI/enodios) · [Docs](https://dataknifeai.github.io/enodios/) (remote inference stack)
+- [Billet](https://github.com/DataKnifeAI/billet) (remote vLLM stock)
 - [Hermes Agent](https://hermes-agent.nousresearch.com/)

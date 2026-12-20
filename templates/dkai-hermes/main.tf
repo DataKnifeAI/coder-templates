@@ -102,10 +102,31 @@ data "coder_parameter" "tool_config_disk_size" {
   }
 }
 
+data "coder_parameter" "hermes_inference" {
+  name         = "hermes_inference"
+  display_name = "Hermes inference"
+  description  = "Where this workspace Hermes gets tokens. The agent always runs in the pod. Cloud does not pin a remote URL; a config written by hermes setup is kept."
+  default      = "vllm"
+  mutable      = true
+  icon         = "/emojis/1f916.png"
+  option {
+    name  = "Remote Billet vLLM"
+    value = "vllm"
+  }
+  option {
+    name  = "Remote OpenAI-compatible (LiteRT / custom)"
+    value = "custom"
+  }
+  option {
+    name  = "Cloud Hermes (Nous / Grok / setup)"
+    value = "cloud"
+  }
+}
+
 data "coder_parameter" "vllm_base_url" {
   name         = "vllm_base_url"
-  display_name = "Remote vLLM OpenAI base URL"
-  description  = "Remote Enodios vLLM OpenAI endpoint (must include /v1). Enodios inference runs outside this workspace — default https://vllm.dataknife.net/v1. This pod only runs Hermes and connects outbound."
+  display_name = "Remote OpenAI base URL"
+  description  = "Used when inference is Billet vLLM or custom OpenAI-compat (LiteRT-LM, etc.). Must include /v1. Default https://vllm.dataknife.net/v1. Ignored for Cloud Hermes."
   type         = "string"
   form_type    = "input"
   default      = "https://vllm.dataknife.net/v1"
@@ -115,8 +136,8 @@ data "coder_parameter" "vllm_base_url" {
 
 data "coder_parameter" "vllm_model" {
   name         = "vllm_model"
-  display_name = "vLLM model name (Enodios)"
-  description  = "Model id on the remote Enodios vLLM (GET <base-url>/models). Default hermes3:8b matches the DataKnife Enodios deployment."
+  display_name = "Remote model name"
+  description  = "Model id on the remote OpenAI-compat server (GET <base-url>/models). Default hermes3:8b matches DataKnife Billet. For LiteRT use the served id (e.g. qwen4-35b-a3b-q4). Ignored for Cloud Hermes."
   type         = "string"
   form_type    = "input"
   default      = "hermes3:8b"
@@ -126,8 +147,8 @@ data "coder_parameter" "vllm_model" {
 
 data "coder_parameter" "vllm_api_key" {
   name         = "vllm_api_key"
-  display_name = "vLLM API key (optional)"
-  description  = "Optional. API key for the remote vLLM server (when started with --api-key or behind an auth proxy). Written to ~/.hermes/config.yaml on each workspace start."
+  display_name = "Remote API key (optional)"
+  description  = "Optional. API key for the remote OpenAI-compat server. Written to ~/.hermes/config.yaml on each start unless inference is Cloud Hermes."
   type         = "string"
   form_type    = "input"
   default      = ""
@@ -141,7 +162,7 @@ data "coder_parameter" "vllm_api_key" {
 data "coder_parameter" "hermes_worker_git_url" {
   name         = "hermes_worker_git_url"
   display_name = "Hermes workspace Git repo (HTTPS)"
-  description  = "Optional project repo for Hermes sessions: cloned under /home/coder/<repo>/ at startup. Enodios (remote vLLM) does not run in this workspace — only Hermes + your code checkout. Clear to use /home/coder only."
+  description  = "Optional project repo for Hermes sessions: cloned under /home/coder/<repo>/ at startup. Inference is remote (Billet vLLM, LiteRT, or cloud) — this pod is Hermes + your code. Clear to use /home/coder only."
   type         = "string"
   form_type    = "input"
   default      = "https://github.com/DataKnifeAI/agent-workspace.git"
@@ -391,7 +412,7 @@ resource "coder_agent" "main" {
         fi
       fi
     fi
-    # Optional project repo for Hermes (Enodios vLLM is remote — not cloned or run here).
+    # Optional project repo for Hermes (inference is remote — not cloned or run here).
     mkdir -p /home/coder
     _chown_coder coder:coder /home/coder 2>/dev/null || true
     WORKER_GIT_URL="${trimspace(data.coder_parameter.hermes_worker_git_url.value)}"
@@ -419,35 +440,63 @@ resource "coder_agent" "main" {
     if ! command -v coder >/dev/null 2>&1; then
       curl -fsSL https://coder.dataknife.net/install.sh | sh -s --
     fi
-    # Hermes controller only — remote Enodios vLLM at vllm.dataknife.net (https://github.com/DataKnifeAI/enodios).
+    # Hermes controller only. Inference is remote: Billet vLLM, LiteRT/custom OpenAI, or cloud (hermes setup).
     export HERMES_HOME=/mnt/coder-tool-config/hermes
     mkdir -p "$HERMES_HOME"
     if ! command -v hermes >/dev/null 2>&1; then
       curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash -s -- \
         --non-interactive --skip-browser --skip-setup --hermes-home "$HERMES_HOME"
     fi
-    cat > "$HERMES_HOME/config.yaml" <<HERMESCFG
+    HERMES_INFERENCE="${trimspace(data.coder_parameter.hermes_inference.value)}"
+    # Marker lets a later switch to cloud drop a template-pinned remote URL
+    # without clobbering a config that `hermes setup` wrote.
+    if [ "$HERMES_INFERENCE" = "cloud" ]; then
+      CFG="$HERMES_HOME/config.yaml"
+      if [ ! -f "$CFG" ] \
+        || grep -q '^# dkai-hermes-template:' "$CFG" \
+        || grep -Eq 'provider:[[:space:]]*custom:(billet|remote|enodios)\b' "$CFG"; then
+        cat > "$HERMES_HOME/config.yaml" <<'HERMESCFG'
+# dkai-hermes-template: cloud
+# Cloud Hermes: run `hermes setup` (Nous Portal, xAI Grok, or Custom).
+# Later starts keep a config that hermes setup wrote (no template marker).
+terminal:
+  backend: local
+HERMESCFG
+      else
+        echo "Keeping existing Hermes config (cloud mode — not pinning a remote OpenAI URL)"
+      fi
+    elif [ "$HERMES_INFERENCE" = "vllm" ] || [ "$HERMES_INFERENCE" = "custom" ]; then
+      PROVIDER_NAME=billet
+      if [ "$HERMES_INFERENCE" = "custom" ]; then
+        PROVIDER_NAME=remote
+      fi
+      cat > "$HERMES_HOME/config.yaml" <<HERMESCFG
+# dkai-hermes-template: $${HERMES_INFERENCE}
 model:
   default: "${trimspace(data.coder_parameter.vllm_model.value)}"
-  provider: custom:enodios
+  provider: custom:$${PROVIDER_NAME}
   context_length: 65536
 terminal:
   backend: local
 custom_providers:
-  - name: enodios
+  - name: $${PROVIDER_NAME}
     base_url: "${trimspace(data.coder_parameter.vllm_base_url.value)}"
     api_key: "${data.coder_parameter.vllm_api_key.value}"
     models:
       "${trimspace(data.coder_parameter.vllm_model.value)}":
         context_length: 65536
 HERMESCFG
+    else
+      echo "Unknown hermes_inference=$HERMES_INFERENCE (want vllm, custom, or cloud)" >&2
+      exit 1
+    fi
     _chown_coder coder:coder "$HERMES_HOME/config.yaml" 2>/dev/null || true
     mkdir -p /home/coder/bin
     _chown_coder coder:coder /home/coder/bin 2>/dev/null || true
     cat > /home/coder/bin/start-hermes-chat <<'HERMESHELPER'
 #!/usr/bin/env bash
 set -euo pipefail
-# Hermes Agent chat — inference on remote Enodios vLLM (see ~/.hermes/config.yaml).
+# Hermes Agent chat — inference is remote (Billet vLLM, LiteRT/custom, or cloud). See ~/.hermes/config.yaml.
 # Do not use VAR:-default style expansion here: Terraform parses dollar-brace in startup_script and corrupts the helper.
 REPO_ROOT="/home/coder"
 WORKDIR=$(printenv HERMES_WORKDIR 2>/dev/null || true)
@@ -527,24 +576,31 @@ HERMESHELPER
     echo ""
     echo "Tool configs on second PVC: /mnt/coder-tool-config — /root and /home/coder symlink: .kube .config/{gh,glab-cli,coderv2} .rancher .hermes"
     echo ""
-    echo "=== Hermes controller + remote Enodios vLLM (not in this workspace) ==="
-    echo "  Enodios (remote inference): https://github.com/DataKnifeAI/enodios — runs on GPU host / vllm.dataknife.net"
-    echo "  This workspace: Hermes Agent + tools only — no enodios install, no local vLLM"
-    echo "  Remote endpoint: ${trimspace(data.coder_parameter.vllm_base_url.value)}"
-    echo "  Model: ${trimspace(data.coder_parameter.vllm_model.value)}"
-    echo "  Config: /mnt/coder-tool-config/hermes/config.yaml (rewritten each start)"
+    echo "=== Hermes controller (inference is remote — not in this workspace) ==="
+    echo "  Inference: ${trimspace(data.coder_parameter.hermes_inference.value)}"
+    echo "  This workspace: Hermes Agent + tools only — no local vLLM / LiteRT GPU"
+    echo "  Config: /mnt/coder-tool-config/hermes/config.yaml"
     echo "  Project repo: hermes_worker_git_url → /home/coder/<repo>/ (optional)"
     echo "  Start chat: start-hermes-chat   # or: cd <repo> && hermes chat"
-    echo "  Probe remote vLLM: curl -fsS ${trimspace(data.coder_parameter.vllm_base_url.value)}/models"
     echo ""
-    VLLM_PROBE_URL="${trimspace(data.coder_parameter.vllm_base_url.value)}"
-    VLLM_PROBE_URL="$${VLLM_PROBE_URL%/}/models"
-    echo -n "vLLM reachability ($${VLLM_PROBE_URL}): "
-    if curl -fsS --connect-timeout 5 "$${VLLM_PROBE_URL}" >/tmp/vllm-models.json 2>/dev/null; then
-      echo "ok"
-      python3 -c "import json; d=json.load(open('/tmp/vllm-models.json')); ids=[m.get('id','') for m in d.get('data',[])]; print('  models:', ', '.join(ids[:5]) + (' ...' if len(ids)>5 else ''))" 2>/dev/null || true
+    HERMES_INFERENCE="${trimspace(data.coder_parameter.hermes_inference.value)}"
+    if [ "$HERMES_INFERENCE" = "cloud" ]; then
+      echo "  Cloud Hermes: run \`hermes setup\` (Nous Portal, xAI Grok, or Custom)."
+      echo "  Existing config.yaml is kept across restarts."
     else
-      echo "unreachable (check remote vLLM is up and vllm_base_url is reachable from this pod — Service DNS, ingress, or host IP)"
+      echo "  Remote endpoint: ${trimspace(data.coder_parameter.vllm_base_url.value)}"
+      echo "  Model: ${trimspace(data.coder_parameter.vllm_model.value)}"
+      echo "  Probe: curl -fsS ${trimspace(data.coder_parameter.vllm_base_url.value)}/models"
+      echo ""
+      VLLM_PROBE_URL="${trimspace(data.coder_parameter.vllm_base_url.value)}"
+      VLLM_PROBE_URL="$${VLLM_PROBE_URL%/}/models"
+      echo -n "OpenAI reachability ($${VLLM_PROBE_URL}): "
+      if curl -fsS --connect-timeout 5 "$${VLLM_PROBE_URL}" >/tmp/vllm-models.json 2>/dev/null; then
+        echo "ok"
+        python3 -c "import json; d=json.load(open('/tmp/vllm-models.json')); ids=[m.get('id','') for m in d.get('data',[])]; print('  models:', ', '.join(ids[:5]) + (' ...' if len(ids)>5 else ''))" 2>/dev/null || true
+      else
+        echo "unreachable (check vllm_base_url is reachable from this pod — Service DNS, ingress, or host IP)"
+      fi
     fi
     echo ""
     echo "=== Other CLI (gh/glab auth is shared: /home/coder and /root use the same PVC paths) ==="
